@@ -1,0 +1,13 @@
+[Unit]
+Description=Thermograph resource history
+
+[Service]
+ExecStart=%h/.local/bin/thermograph record
+Restart=on-failure
+RestartSec=15
+UMask=0077
+Nice=10
+NoNewPrivileges=true
+
+[Install]
+WantedBy=default.target

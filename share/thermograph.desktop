@@ -1,0 +1,15 @@
+[Desktop Entry]
+Type=Application
+Name=Thermograph
+Name[da]=Thermograph
+Name[ar]=Thermograph
+GenericName=Resource Monitor
+Comment=View temperatures, fan, load, disk space and leftover processes
+Comment[da]=Se temperaturer, blæser, belastning, diskplads og efterladte processer
+Comment[ar]=عرض الحرارة والمروحة والحمل ومساحة القرص والعمليات المتبقية
+Keywords=Resources;Monitor;Activity;CPU;GPU;Memory;Disk;Heat;Fan;History;
+Exec=thermograph
+Icon=thermograph
+Terminal=false
+Categories=System;Monitor;
+StartupWMClass=thermograph
