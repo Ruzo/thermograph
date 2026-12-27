@@ -169,7 +169,7 @@ int command(const QString &action) {
             return 0;
         }
         if (action == "--version") {
-            puts("thermograph 0.1.0");
+            puts("thermograph 0.2.0");
             return 0;
         }
         const bool help = action == "--help" || action == "-h";

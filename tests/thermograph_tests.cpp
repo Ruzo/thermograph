@@ -205,6 +205,47 @@ private slots:
         QVERIFY(sampler.heat()["fan"].isNull());
     }
 
+    void pcieSensorFollowsTheLabelAndFallsBackToItsAlias() {
+        QTemporaryDir dir;
+        const auto smc = dir.filePath("hwmon8");
+        QVERIFY(QDir().mkpath(smc));
+        write(smc + "/name", "applesmc\n");
+        write(smc + "/temp98_label", "unrelated");
+        write(smc + "/temp98_input", "109000");
+        write(smc + "/temp2_label", "Te0T\n");
+        write(smc + "/temp2_input", "95000\n");
+        write(smc + "/temp5_label", "Te0t\n");
+        write(smc + "/temp5_input", "94750\n");
+        Sampler sampler(dir.path(), dir.path());
+        auto reading = sampler.heat();
+        QCOMPARE(reading["pcieSensor"].toString(), "Te0t");
+        QCOMPARE(reading["pcieTemp"].toDouble(), 94.75);
+        write(smc + "/temp5_input", "-127000");
+        reading = sampler.heat();
+        QCOMPARE(reading["pcieSensor"].toString(), "Te0T");
+        QCOMPARE(reading["pcieTemp"].toDouble(), 95.);
+        write(smc + "/temp2_input", "unavailable");
+        QVERIFY(!sampler.heat().contains("pcieTemp"));
+    }
+
+    void swapAndStallsAreIndependentOfAvailableRam() {
+        const auto data = Sampler::memory("MemTotal: 400 kB\nMemAvailable: 300 kB\nSwapTotal: 800 kB\n"
+                                          "SwapFree: 100 kB\nSwapCached: 10 kB\n",
+                                          "some avg10=0.12 avg60=1.25\nfull avg10=0.01\n");
+        QCOMPARE(data["swapTotalBytes"].toInteger(), 800 * 1024);
+        QCOMPARE(data["swapUsedBytes"].toInteger(), 700 * 1024);
+        QCOMPARE(data["swap"].toDouble(), 87.5);
+        QCOMPARE(data["memory"].toDouble(), 25.);
+        QCOMPARE(data["memoryPressure"].toDouble(), 0.12);
+        const auto disabled = Sampler::memory("SwapTotal: 0 kB\nSwapFree: 0 kB\n");
+        QCOMPARE(disabled["swapTotalBytes"].toInteger(-1), 0);
+        QVERIFY(!disabled.contains("swap"));
+        QVERIFY(!disabled.contains("memoryPressure"));
+        QVERIFY(Sampler::memory("SwapTotal: 1 kB\nSwapFree: 2 kB\n").isEmpty());
+        QVERIFY(Sampler::memory("SwapTotal: 1 kB\nSwapFree: ? kB\n", "some avg10=?").isEmpty());
+        QCOMPARE(Sampler::memory("SwapTotal: 1 kB\nSwapFree: 1 kB\n")["swap"].toDouble(-1), 0.);
+    }
+
     void usageExcludesIoWaitAndAvoidsDoubleCountingGuestTime() {
         const auto first = Sampler::cpu("cpu  100 0 10 80 10 0 0 0 20 0");
         const auto next = Sampler::cpu("cpu  120 0 14 150 15 0 1 0 25 0");
@@ -506,8 +547,17 @@ private slots:
                                                       {"port", 0},
                                                       {"gone", true},
                                                       {"cwd", "/tmp/repo"}}}}});
-        history.save(
-            {{"time", now}, {"fan", 920}, {"leftovers", 0}, {"free", 75000000000LL}, {"capacity", 500000000000LL}});
+        history.save({{"time", now},
+                      {"fan", 920},
+                      {"pcieTemp", 94.75},
+                      {"pcieSensor", "Te0t"},
+                      {"swap", 87.5},
+                      {"swapUsedBytes", 7000000000LL},
+                      {"swapTotalBytes", 8000000000LL},
+                      {"memoryPressure", 0.12},
+                      {"leftovers", 0},
+                      {"free", 75000000000LL},
+                      {"capacity", 500000000000LL}});
         Backend backend(path);
 
         QQmlApplicationEngine engine;
@@ -539,17 +589,33 @@ private slots:
         QTRY_COMPARE(table->property("count").toInt(), 0);
         QTest::keyClick(window, Qt::Key_4);
         QCOMPARE(window->property("period").toInt(), 3);
+        auto *pcie = item(window->contentItem(), "pcieTemp");
+        auto *context = item(window->contentItem(), "contextLabel");
+        QVERIFY(pcie && context);
+        QTest::mouseClick(window, Qt::LeftButton, {}, pcie->mapToScene({15, 15}).toPoint());
+        QCOMPARE(reading->property("text").toString(), QString("94.75 °C"));
+        QVERIFY(context->property("text").toString().contains("Te0t"));
+        auto *swap = item(window->contentItem(), "swap");
+        QVERIFY(swap);
+        QTest::mouseClick(window, Qt::LeftButton, {}, swap->mapToScene({15, 15}).toPoint());
+        QCOMPARE(reading->property("text").toString(), QString("87.5%"));
+        QVERIFY(context->property("text").toString().contains("7.0 GB of 8.0 GB used"));
+        QVERIFY(context->property("text").toString().contains("0.12%"));
+        // Samples from before the update have no swap reading.
+        QTest::keyClick(window, Qt::Key_Left);
+        QCOMPARE(reading->property("text").toString(), QString("—"));
+        QTest::keyClick(window, Qt::Key_Escape);
         auto *disk = item(window->contentItem(), "free");
         QVERIFY(disk);
         QTest::mouseClick(window, Qt::LeftButton, {}, disk->mapToScene({15, 15}).toPoint());
-        QCOMPARE(window->property("choice").toInt(), 6);
+        QCOMPARE(window->property("metric").toString(), QString("free"));
         auto *chart = item(window->contentItem(), "chart");
         QVERIFY(chart);
         QTest::mouseClick(window, Qt::LeftButton, {}, chart->mapToScene({5, 15}).toPoint());
         QCOMPARE(window->property("pinned").toLongLong(), now - 10);
         QTest::keyClick(window, Qt::Key_Space);
         QTest::keyClick(window, Qt::Key_L);
-        QCOMPARE(window->property("choice").toInt(), 8);
+        QCOMPARE(window->property("metric").toString(), QString("leftovers"));
         QTest::keyClick(window, Qt::Key_Down);
         QCOMPARE(reading->property("text").toString(), QString("920 RPM"));
         history.save({{"time", now}, {"fan", 950}});

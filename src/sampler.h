@@ -17,7 +17,7 @@ public:
     QJsonObject processes();
     static Cpu cpu(const QByteArray &line);
     static QJsonValue usage(Cpu previous, Cpu now);
-    static QJsonObject memory(const QByteArray &data);
+    static QJsonObject memory(const QByteArray &data, const QByteArray &pressure = {});
 
 private:
     QString proc, hwmon;

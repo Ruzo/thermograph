@@ -26,7 +26,7 @@ Canvas {
         const step = metric === "free" ? 1000000 : metric === "rate" ? 1000000 : metric === "fan" ? 5 : 1
         const pad = Math.max((high-low)*0.12,step)
         const floor = metric === "rate" ? low-pad : Math.max(0,low-pad)
-        const ceiling = metric === "memory" || metric === "cpu" ? Math.min(100,high+pad) : high+pad
+        const ceiling = ["memory","cpu","swap"].includes(metric) ? Math.min(100,high+pad) : high+pad
         return { points: points, low: low, high: high, avg: sum/count, min: floor, max: ceiling }
     }
     function px(t) { return 4 + (width-8) * (t-beginTime) / Math.max(1,endTime-beginTime) }

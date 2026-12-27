@@ -7,6 +7,7 @@
 #include <QRegularExpression>
 #include <QSet>
 #include <algorithm>
+#include <limits>
 #include <sys/statvfs.h>
 #include <unistd.h>
 
@@ -121,6 +122,20 @@ QJsonObject Sampler::heat() const {
         const auto driver = readFile(path + "name").trimmed();
         if (driver == "applesmc") {
             data["fan"] = sensor(path + "fan1_input", 1);
+            // The MacPro6,1 switch diode can appear twice. Prefer the iStat key,
+            // falling back to its uppercase alias if the preferred input fails.
+            for (const auto &label : QDir(path).entryList({"temp*_label"}, QDir::Files)) {
+                const auto key = readFile(path + label).trimmed();
+                if (key != "Te0t" && key != "Te0T")
+                    continue;
+                const auto value = sensor(path + label.chopped(5) + "input", 1000);
+                if (!value.isDouble())
+                    continue;
+                data["pcieTemp"] = value;
+                data["pcieSensor"] = QString::fromLatin1(key);
+                if (key == "Te0t")
+                    break;
+            }
         } else if (driver == "coretemp") {
             for (const auto &label : QDir(path).entryList({"temp*_label"}, QDir::Files)) {
                 if (readFile(path + label).startsWith("Package id")) {
@@ -161,17 +176,48 @@ QJsonValue Sampler::usage(Cpu old, Cpu now) {
     return qMin(100., 100. * (now.busy - old.busy) / (now.total - old.total));
 }
 
-QJsonObject Sampler::memory(const QByteArray &data) {
-    qint64 total = 0, available = -1;
+QJsonObject Sampler::memory(const QByteArray &data, const QByteArray &pressure) {
+    QJsonObject result;
+    QHash<QByteArray, qint64> bytes;
     for (const auto &line : data.split('\n')) {
-        if (line.startsWith("MemTotal:"))
-            total = line.simplified().split(' ').value(1).toLongLong();
-        if (line.startsWith("MemAvailable:"))
-            available = line.simplified().split(' ').value(1).toLongLong();
+        const auto fields = line.simplified().split(' ');
+        if (fields.size() != 3 || fields[2] != "kB")
+            continue;
+        bool ok;
+        const qint64 kib = fields[1].toLongLong(&ok);
+        if (ok && kib >= 0 && kib <= std::numeric_limits<qint64>::max() / 1024)
+            bytes.insert(fields[0], kib * 1024);
     }
-    if (total <= 0 || available < 0 || available > total)
-        return {};
-    return {{"memory", 100. * (total - available) / total}, {"ramBytes", total * 1024}};
+    const auto total = bytes.value("MemTotal:", -1);
+    const auto available = bytes.value("MemAvailable:", -1);
+    if (total > 0 && available >= 0 && available <= total) {
+        result["memory"] = 100. * (total - available) / total;
+        result["ramBytes"] = total;
+    }
+    const auto swap = bytes.value("SwapTotal:", -1);
+    const auto free = bytes.value("SwapFree:", -1);
+    if (free >= 0 && free <= swap) {
+        result["swapTotalBytes"] = swap;
+        result["swapUsedBytes"] = swap - free;
+        if (swap > 0)
+            result["swap"] = 100. * (swap - free) / swap;
+    }
+
+    // Occupancy can stay high long after pressure subsides. PSI records the
+    // share of time at least one task was stalled waiting for memory.
+    for (const auto &line : pressure.split('\n')) {
+        if (!line.startsWith("some "))
+            continue;
+        for (const auto &field : line.split(' ')) {
+            if (!field.startsWith("avg10="))
+                continue;
+            bool ok;
+            const double percent = field.mid(6).toDouble(&ok);
+            if (ok && percent >= 0 && percent <= 100)
+                result["memoryPressure"] = percent;
+        }
+    }
+    return result;
 }
 
 QJsonObject Sampler::processes() {
@@ -249,7 +295,8 @@ QJsonObject Sampler::sample() {
         result["free"] = qint64(fs.f_bavail * fs.f_frsize);
         result["capacity"] = qint64(fs.f_blocks * fs.f_frsize);
     }
-    for (const auto &fields : {memory(readFile(proc + "/meminfo")), processes()})
+    for (const auto &fields :
+         {memory(readFile(proc + "/meminfo"), readFile(proc + "/pressure/memory")), processes()})
         for (auto it = fields.begin(); it != fields.end(); ++it)
             result[it.key()] = it.value();
     return result;

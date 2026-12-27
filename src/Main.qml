@@ -37,8 +37,10 @@ ApplicationWindow {
         ["cpuTemp", qsTr("CPU temperature"), "chip", warm, ""],
         ["gpu1", qsTr("GPU 1"), "gpu", warm, ""],
         ["gpu2", qsTr("GPU 2"), "gpu", warm, ""],
+        ["pcieTemp", qsTr("PCIe switch"), "switch", warm, ""],
         ["cpu", qsTr("CPU usage"), "pulse", cool, qsTr("Load")],
         ["memory", qsTr("Memory"), "ram", cool, ""],
+        ["swap", qsTr("Swap"), "swap", cool, ""],
         ["free", qsTr("Free space"), "drive", disk, qsTr("Disk")],
         ["rate", qsTr("Free space change"), "rate", disk, ""],
         ["leftovers", qsTr("Leftovers"), "process", accent, qsTr("Processes")]
@@ -54,10 +56,12 @@ ApplicationWindow {
     readonly property double beginTime: Math.min(endTime-60,Math.max(endTime-[900,3600,10800,21600][period],readings[0]?.time || 0))
     readonly property var visibleSamples: Array.from(readings).filter(s => s.time >= beginTime)
     readonly property string coverage: {
-        if (!visibleSamples.length) return ""
-        const seconds = Math.min(endTime-visibleSamples[0].time, (visibleSamples.length-1)*10)
+        const points = chart.summary.points
+        if (!points.length) return ""
+        const seconds = Math.min(points[points.length-1][0]-points[0][0], (points.length-1)*10)
         return qsTr("%1 recorded").arg(seconds >= 60 ? age(seconds) : qsTr("%1 sec").arg(num(seconds)))
     }
+    readonly property real peakPressure: visibleSamples.reduce((peak,s) => Math.max(peak,s.memoryPressure ?? -1),-1)
     readonly property var held: pinned ? visibleSamples.find(s => s.time === pinned) : null
     readonly property var focusReading: held || latest
     readonly property var candidates: Array.from(rows).filter(r => filterIndex === 0 || r.test === (filterIndex === 1))
@@ -95,18 +99,26 @@ ApplicationWindow {
         if (key === "free") return num(v/1e9,detailed ? 3 : 1) + " GB"
         if (key === "fan") return num(v) + " RPM"
         if (key === "leftovers") return num(v,detailed && v%1 ? 1 : 0)
-        if (key === "cpu" || key === "memory") return num(v,1) + "%"
+        if (key === "pcieTemp") return num(v,v%1 ? 2 : 0) + " °C"
+        if (key === "cpu" || key === "memory" || key === "swap") return num(v,1) + "%"
         return num(v,detailed && v%1 ? 1 : 0) + " °C"
     }
     function contextLabel() {
         if (!ready) return qsTr("Waiting for readings")
         const s = focusReading
         if (metric === "rate" && s.rate == null) return qsTr("Needs one minute of continuous readings")
+        if (metric === "swap" && s.swapTotalBytes === 0) return qsTr("Swap disabled")
         if (s[metric] == null) return qsTr("Reading unavailable")
         switch (metric) {
         case "fan": return qsTr("Main fan")
         case "cpuTemp": return qsTr("CPU package")
         case "gpu1": case "gpu2": return s[metric+"Id"] || ""
+        case "pcieTemp": return "Apple SMC  ·  " + s.pcieSensor
+        case "swap": {
+            const used = qsTr("%1 of %2 used").arg(format("free",s.swapUsedBytes)).arg(format("free",s.swapTotalBytes))
+            if (s.memoryPressure == null) return used
+            return used + "\n" + qsTr("Memory stalls (10 s) %1% · Peak %2%").arg(num(s.memoryPressure,2)).arg(num(peakPressure,2))
+        }
         case "cpu": return qsTr("All cores")
         case "memory": return qsTr("%1 of %2 used").arg(format("free",s.ramBytes*s.memory/100)).arg(format("free",s.ramBytes))
         case "free": return qsTr("%1 total").arg(format("free",s.capacity))
@@ -117,8 +129,8 @@ ApplicationWindow {
 
     Shortcut { sequence: "?"; onActivated: help.opened ? help.close() : help.open() }
     Shortcut { sequence: "Q"; onActivated: win.close() }
-    Shortcut { sequence: "Up"; enabled: !help.visible; onActivated: win.choice = (win.choice+8)%9 }
-    Shortcut { sequence: "Down"; enabled: !help.visible; onActivated: win.choice = (win.choice+1)%9 }
+    Shortcut { sequence: "Up"; enabled: !help.visible; onActivated: win.choice = (win.choice+win.metrics.length-1)%win.metrics.length }
+    Shortcut { sequence: "Down"; enabled: !help.visible; onActivated: win.choice = (win.choice+1)%win.metrics.length }
     Shortcut { sequence: "Left"; enabled: !help.visible; onActivated: win.move(-1) }
     Shortcut { sequence: "Right"; enabled: !help.visible; onActivated: win.move(1) }
     Shortcut { sequence: "Escape"; enabled: !help.visible; onActivated: win.pin(0) }
@@ -129,7 +141,7 @@ ApplicationWindow {
     Shortcut { sequence: "4"; onActivated: win.period = 3 }
     Shortcut { sequence: "PgDown"; enabled: !help.visible; onActivated: table.flick(0,-1250) }
     Shortcut { sequence: "PgUp"; enabled: !help.visible; onActivated: table.flick(0,1250) }
-    Shortcut { sequence: "L"; onActivated: win.choice = 8 }
+    Shortcut { sequence: "L"; onActivated: win.choice = win.metrics.findIndex(m => m[0] === "leftovers") }
 
     component Txt: Text {
         font.pixelSize: 14
@@ -261,7 +273,7 @@ ApplicationWindow {
                         id: sidebar
                         anchors.fill: parent
                         anchors.margins: 12
-                        readonly property int rowHeight: Math.min(72,Math.floor((height-46)/13))
+                        readonly property int rowHeight: Math.min(72,Math.floor((height-46)/(win.metrics.length+win.metrics.filter(m => !!m[4]).length)))
                         Repeater {
                             model: win.metrics
                             Column {
@@ -325,7 +337,9 @@ ApplicationWindow {
                                             id: valueText
                                             Layout.minimumWidth: win.narrow ? 55 : 76
                                             horizontalAlignment: Text.AlignRight
-                                            text: win.format(cell.key,win.focusReading[cell.key])
+                                            text: cell.key === "swap" && win.focusReading.swap != null
+                                                ? win.num(win.focusReading.swapUsedBytes/1e9,1) + " / " + win.format("free",win.focusReading.swapTotalBytes)
+                                                : win.format(cell.key,win.focusReading[cell.key])
                                             font.weight: Font.DemiBold
                                             color: win.choice === cell.index ? cell.hue : win.fg
                                         }
@@ -402,7 +416,7 @@ ApplicationWindow {
                                 font.pixelSize: win.narrow ? 30 : 38
                                 font.weight: Font.DemiBold
                             }
-                            Small { Layout.fillWidth: true; text: win.contextLabel(); wrapMode: Text.Wrap; maximumLineCount: 2 }
+                            Small { objectName: "contextLabel"; Layout.fillWidth: true; text: win.contextLabel(); wrapMode: Text.Wrap; maximumLineCount: 2 }
                             Small { visible: !win.narrow; text: win.coverage }
                         }
                         Item {
@@ -598,7 +612,7 @@ ApplicationWindow {
                                         HoverHandler { id: hover }
                                         ToolTip.visible: hover.hovered
                                         ToolTip.delay: 300
-                                        ToolTip.text: (p.test ? qsTr("Test") : qsTr("Server"))+" · "+p.cwd.replace(/</g,"‹")
+                                        ToolTip.text: (p.name+" · "+(p.test ? qsTr("Test") : qsTr("Server"))+" · "+p.cwd).replace(/</g,"‹")
                                         RowLayout {
                                             anchors.fill: parent
                                             spacing: 8
