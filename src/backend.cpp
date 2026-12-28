@@ -30,7 +30,7 @@ void Backend::refresh() {
     busy = true;
     pending = false;
     // Detect a stopped collector even when file notifications stop too.
-    timeout.start(25000);
+    timeout.start(History::fresh * 1000);
     reader.setFuture(QtConcurrent::run([file = path, cursor = selected] {
         try {
             return History(file).load(QDateTime::currentSecsSinceEpoch(), cursor);
@@ -41,7 +41,7 @@ void Backend::refresh() {
 }
 
 bool Backend::stale() const {
-    return QDateTime::currentSecsSinceEpoch() - data["latest"].toObject()["time"].toInteger() > 25;
+    return QDateTime::currentSecsSinceEpoch() - data["latest"].toObject()["time"].toInteger() > History::fresh;
 }
 
 void Backend::inspect(qint64 time) {

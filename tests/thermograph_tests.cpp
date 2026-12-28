@@ -339,6 +339,82 @@ private slots:
         QCOMPARE(latest["rate"].toInt(), -3600);
     }
 
+    void reportKeepsItsFieldsOnAMachineWithoutSensors() {
+        // These names are what other programs read. Removing or renaming one
+        // needs a new History::formatVersion.
+        const QStringList reading{"capacity",       "cpu",           "cpuTemp",        "fan",        "free",
+                                  "gpu1",           "gpu1Id",        "gpu2",           "gpu2Id",     "leftovers",
+                                  "machine",        "memory",        "memoryPressure", "pcieSensor", "pcieTemp",
+                                  "portsMissing",   "ramBytes",      "rate",           "scanError",  "span",
+                                  "swap",           "swapTotalBytes", "swapUsedBytes", "time"};
+        QTemporaryDir d, noSensors;
+        const History history(d.filePath("history.sqlite"));
+        RecorderLock lock(d.path());
+        lock.take();
+        Sampler sampler("/proc", noSensors.path());
+        auto sample = sampler.sample();
+        const auto now = sample["time"].toInteger();
+        sample["rows"] = QJsonArray{QJsonObject{{"pid", 7}, {"name", "pytest"}}};
+        for (int age : {60, 30})
+            history.save({{"time", now - age}, {"free", sample["free"].toInteger() + age * 1000}, {"capacity", sample["capacity"]}});
+        history.save(sample);
+
+        const auto status = history.report(now, false);
+        QCOMPARE(status.keys(), QStringList({"formatVersion", "lastSampleTime", "latest", "message", "recording",
+                                             "rowTime", "rows"}));
+        QCOMPARE(status["formatVersion"].toInt(), 1);
+        QVERIFY(status["recording"].toBool());
+        QVERIFY(status["message"].isNull());
+        QCOMPARE(status["lastSampleTime"].toInteger(), now);
+        QVERIFY(status["rows"].toArray()[0].toObject()["cpu"].isNull());
+        const auto latest = status["latest"].toObject();
+        QCOMPARE(latest.keys(), reading);
+        for (const char *sensor : {"fan", "cpuTemp", "gpu1", "gpu1Id", "gpu2", "gpu2Id", "pcieTemp", "pcieSensor"})
+            QVERIFY2(latest[QLatin1String(sensor)].isNull(), sensor);
+        QCOMPARE(latest["free"], sample["free"]);
+        QVERIFY(latest["free"].toInteger() > 0);
+        QCOMPARE(latest["rate"].toInteger(), -3600000);
+
+        const auto past = history.report(now, true);
+        QCOMPARE(past["samples"].toArray().size(), 3);
+        for (const auto &entry : past["samples"].toArray())
+            QCOMPARE(entry.toObject().keys(), reading);
+    }
+
+    void reportHoldsNoReadingsWhenNothingIsRecorded() {
+        QTemporaryDir d;
+        const History history(d.filePath("history.sqlite"));
+        auto verifyStopped = [&](qint64 now, const QJsonValue &last, const QString &reason) {
+            const auto report = history.report(now, true);
+            QCOMPARE(report["formatVersion"].toInt(), 1);
+            QCOMPARE(report["recording"], QJsonValue(false));
+            QVERIFY2(report["message"].toString().contains(reason), qPrintable(report["message"].toString()));
+            QCOMPARE(report["lastSampleTime"], last);
+            QVERIFY(report["latest"].isNull());
+            QVERIFY(report["rows"].toArray().isEmpty());
+            QVERIFY(report["samples"].isArray() && report["samples"].toArray().isEmpty());
+        };
+        verifyStopped(100, QJsonValue::Null, "not running");
+        {
+            RecorderLock lock(d.path());
+            lock.take();
+            QVERIFY(RecorderLock(d.path()).held());
+            QVERIFY_THROWS_EXCEPTION(std::runtime_error, RecorderLock(d.path()).take());
+            verifyStopped(100, QJsonValue::Null, "not saved a sample yet");
+            history.save({{"time", 100}, {"fan", 900}});
+            QVERIFY(history.report(100 + History::fresh, false)["recording"].toBool());
+            verifyStopped(101 + History::fresh, 100, "26 seconds ago");
+        }
+        // The last sample is recent, but the recorder has gone.
+        verifyStopped(101, 100, "not running");
+        verifyStopped(100 + 2 * History::retention, 100, "not running");
+
+        QVERIFY(write(d.filePath("history.sqlite"), QByteArray(4096, 'x')));
+        RecorderLock lock(d.path());
+        lock.take();
+        verifyStopped(101, QJsonValue::Null, "Cannot read");
+    }
+
     void themeFallsBack() {
         QTemporaryDir dir;
         Theme theme(dir.path());

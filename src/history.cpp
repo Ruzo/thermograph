@@ -4,13 +4,14 @@
 #include <QDateTime>
 #include <QDir>
 #include <QFile>
+#include <QFileInfo>
 #include <QJsonArray>
 #include <QJsonDocument>
 #include <QStandardPaths>
 #include <QTimer>
+#include <fcntl.h>
 #include <sqlite3.h>
 #include <stdexcept>
-#include <sys/file.h>
 #include <sys/stat.h>
 
 namespace {
@@ -76,6 +77,20 @@ void addTrend(Database &db, QJsonObject &sample, qint64 now) {
         sample["span"] = now - start;
     }
 }
+
+// Lists every field of a sample, with null for what this machine has no sensor
+// for, could not read, or did not record yet.
+QJsonObject complete(const QJsonObject &sample) {
+    QJsonObject result{{"scanError", false}, {"portsMissing", false}};
+    for (const char *field :
+         {"time", "machine", "fan", "cpuTemp", "gpu1", "gpu1Id", "gpu2", "gpu2Id", "pcieTemp", "pcieSensor", "cpu",
+          "memory", "ramBytes", "memoryPressure", "swap", "swapUsedBytes", "swapTotalBytes", "free", "capacity",
+          "rate", "span", "leftovers"})
+        result[QLatin1String(field)] = QJsonValue::Null;
+    for (auto it = sample.begin(); it != sample.end(); ++it)
+        result[it.key()] = it.value();
+    return result;
+}
 } // namespace
 
 QString History::location() {
@@ -131,6 +146,85 @@ QJsonObject History::load(qint64 now, qint64 selected) const {
     return result;
 }
 
+QJsonValue History::lastTime(qint64 now) const {
+    Database db(path, false);
+    Query last(db, "SELECT max(time) FROM readings WHERE time<=?", now);
+    if (!last.next() || sqlite3_column_type(last.stmt, 0) == SQLITE_NULL)
+        return QJsonValue::Null;
+    return qint64(sqlite3_column_int64(last.stmt, 0));
+}
+
+QJsonObject History::report(qint64 now, bool series) const {
+    const bool running = RecorderLock(QFileInfo(path).absolutePath()).held();
+    QJsonValue last = QJsonValue::Null;
+    QJsonObject data;
+    QString message;
+    try {
+        if (QFile::exists(path)) {
+            last = lastTime(now);
+            data = load(now);
+        }
+    } catch (const std::exception &error) {
+        message = QString("Cannot read the recorded data: %1").arg(error.what());
+    }
+    // The recorder can save between the two reads.
+    if (const auto newest = data["latest"].toObject()["time"]; newest.isDouble())
+        last = newest;
+    if (!running)
+        message = "The recorder is not running. Start it with: systemctl --user start thermograph.service";
+    else if (message.isEmpty() && !last.isDouble())
+        message = "The recorder is running but has not saved a sample yet.";
+    else if (message.isEmpty() && now - last.toInteger() > fresh)
+        message = QString("The recorder is running but last saved a sample %1 seconds ago.").arg(now - last.toInteger());
+
+    const bool recording = message.isEmpty();
+    QJsonObject result{{"formatVersion", formatVersion},
+                       {"recording", recording},
+                       {"message", recording ? QJsonValue::Null : QJsonValue(message)},
+                       {"lastSampleTime", last},
+                       {"latest", QJsonValue::Null},
+                       {"rowTime", QJsonValue::Null},
+                       {"rows", QJsonArray()}};
+    QJsonArray samples, rows;
+    if (recording) {
+        result["latest"] = complete(data["latest"].toObject());
+        if (data.contains("rowTime"))
+            result["rowTime"] = data["rowTime"];
+        for (const auto &value : data["rows"].toArray()) {
+            auto row = value.toObject();
+            if (!row.contains("cpu"))
+                row["cpu"] = QJsonValue::Null;
+            rows.append(row);
+        }
+        result["rows"] = rows;
+        if (series)
+            for (const auto &sample : data["samples"].toArray())
+                samples.append(complete(sample.toObject()));
+    }
+    if (series)
+        result["samples"] = samples;
+    return result;
+}
+
+void RecorderLock::take() {
+    if (!file.open(QIODevice::ReadWrite))
+        throw std::runtime_error("Cannot open recorder lock");
+    struct flock request {};
+    request.l_type = F_WRLCK;
+    request.l_whence = SEEK_SET;
+    if (fcntl(file.handle(), F_OFD_SETLK, &request) != 0)
+        throw std::runtime_error("Recorder already running");
+}
+
+bool RecorderLock::held() {
+    if (!file.open(QIODevice::ReadOnly))
+        return false;
+    struct flock request {};
+    request.l_type = F_WRLCK;
+    request.l_whence = SEEK_SET;
+    return fcntl(file.handle(), F_OFD_GETLK, &request) == 0 && request.l_type != F_UNLCK;
+}
+
 int command(const QString &action) {
     try {
         History history;
@@ -138,11 +232,10 @@ int command(const QString &action) {
             umask(0077);
             // A manual launch should never double the sampling rate or skew CPU deltas.
             const auto folder = QFileInfo(History::location()).absolutePath();
-            QFile lock(folder + "/recorder.lock");
-            if (!QDir().mkpath(folder) || !lock.open(QIODevice::ReadWrite))
-                throw std::runtime_error("Cannot open recorder lock");
-            if (flock(lock.handle(), LOCK_EX | LOCK_NB) != 0)
-                throw std::runtime_error("Recorder already running");
+            if (!QDir().mkpath(folder))
+                throw std::runtime_error("Cannot create history directory");
+            RecorderLock lock(folder);
+            lock.take();
             Sampler sampler;
             auto collect = [&] {
                 try {
@@ -160,16 +253,13 @@ int command(const QString &action) {
             return QCoreApplication::exec();
         }
         if (action == "status" || action == "history") {
-            auto result = history.load(QDateTime::currentSecsSinceEpoch());
-            if (result.isEmpty())
-                throw std::runtime_error("No readings in the last six hours");
-            if (action == "status")
-                result.remove("samples");
+            const auto result = history.report(QDateTime::currentSecsSinceEpoch(), action == "history");
             puts(QJsonDocument(result).toJson(QJsonDocument::Compact).constData());
-            return 0;
+            // Like `systemctl status` for a stopped unit.
+            return result["recording"].toBool() ? 0 : 3;
         }
         if (action == "--version") {
-            puts("thermograph 0.2.0");
+            puts("thermograph " THERMOGRAPH_VERSION);
             return 0;
         }
         const bool help = action == "--help" || action == "-h";

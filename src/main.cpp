@@ -22,7 +22,7 @@ int main(int argc, char *argv[]) {
     }
     QGuiApplication app(argc, argv);
     app.setApplicationName("thermograph");
-    app.setApplicationVersion("0.2.0");
+    app.setApplicationVersion(THERMOGRAPH_VERSION);
 
     // Matches the window to thermograph.desktop, so the compositor (Wayland app_id)
     // and the launcher pick up the installed icon. The compiled-in copy covers

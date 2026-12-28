@@ -1,5 +1,5 @@
 cmake_minimum_required(VERSION 3.21)
-project(thermograph LANGUAGES CXX)
+project(thermograph VERSION 0.3.0 LANGUAGES CXX)
 
 set(CMAKE_CXX_STANDARD 17)
 set(CMAKE_CXX_STANDARD_REQUIRED ON)
@@ -24,6 +24,7 @@ target_include_directories(thermograph_core PUBLIC src)
 target_link_libraries(thermograph_core PUBLIC
   Qt6::Core Qt6::Gui Qt6::Network Qt6::Qml Qt6::Quick Qt6::QuickControls2 Qt6::DBus Qt6::Concurrent SQLite3::SQLite3)
 target_compile_options(thermograph_core PUBLIC -Wall -Wextra)
+target_compile_definitions(thermograph_core PUBLIC THERMOGRAPH_VERSION="${PROJECT_VERSION}")
 
 add_executable(thermograph src/main.cpp src/resources.qrc)
 target_link_libraries(thermograph PRIVATE thermograph_core)
