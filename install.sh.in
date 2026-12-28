@@ -1,0 +1,116 @@
+#!/bin/sh
+# Installs Thermograph @VERSION@ for the current user and starts its recorder.
+#
+#   bash install.sh                       install or update
+#   bash install.sh --uninstall           stop recording and remove the app, but keep the recorded history
+#   bash install.sh --uninstall --purge   also delete the recorded history
+#
+# It installs under ~/.local, asks nothing, needs no root and is safe to run again.
+# It checks the app's archive against the checksum below, so whoever checks the
+# checksum of this file has checked the app too.
+#
+# THERMOGRAPH_DOWNLOAD_URL sets another folder to download the archive from.
+set -eu
+
+version='@VERSION@'
+sha256='@SHA256@'
+qt='@QT@'
+name="thermograph-$version-linux-x86_64"
+base="${THERMOGRAPH_DOWNLOAD_URL:-https://github.com/Ruzo/thermograph/releases/download/v$version}"
+service=thermograph.service
+
+fail() {
+  echo "thermograph: $*" >&2
+  exit 1
+}
+
+usage() {
+  echo "Usage: install.sh [--uninstall [--purge]]"
+}
+
+uninstall=no purge=no
+for option in "$@"; do
+  case "$option" in
+    --uninstall) uninstall=yes ;;
+    --purge) purge=yes ;;
+    -h | --help) usage; exit 0 ;;
+    *) usage >&2; fail "unknown option $option" ;;
+  esac
+done
+[ "$purge" = no ] || [ "$uninstall" = yes ] || fail "--purge goes with --uninstall"
+
+[ "$(id -u)" -ne 0 ] || fail "run this as the user who will use Thermograph, not as root"
+prefix="$HOME/.local"
+# A shell over SSH or in a setup script can lack this, and systemctl needs it.
+export XDG_RUNTIME_DIR="${XDG_RUNTIME_DIR:-/run/user/$(id -u)}"
+systemctl --user show-environment >/dev/null 2>&1 ||
+  fail "cannot reach this user's systemd. Sign in as the user, or turn on: loginctl enable-linger"
+
+if [ "$uninstall" = yes ]; then
+  if systemctl --user cat "$service" >/dev/null 2>&1; then
+    systemctl --user disable --now "$service"
+  fi
+  rm -f "$prefix/bin/thermograph" \
+    "$prefix/share/applications/thermograph.desktop" \
+    "$prefix/share/icons/hicolor/scalable/apps/thermograph.svg" \
+    "$prefix/share/licenses/thermograph/LICENSE" \
+    "$prefix/share/systemd/user/$service"
+  rmdir "$prefix/share/licenses/thermograph" 2>/dev/null || true
+  systemctl --user daemon-reload
+  systemctl --user reset-failed "$service" 2>/dev/null || true
+  state="${XDG_STATE_HOME:-$prefix/state}/thermograph"
+  if [ "$purge" = yes ]; then
+    rm -rf "$state" "${XDG_CACHE_HOME:-$HOME/.cache}/thermograph"
+    echo "Removed Thermograph and its recorded history"
+  elif [ -d "$state" ]; then
+    echo "Removed Thermograph. The recorded history is still in $state"
+  else
+    echo "Removed Thermograph"
+  fi
+  exit 0
+fi
+
+[ "$(uname -s)-$(uname -m)" = Linux-x86_64 ] ||
+  fail "there is no build for $(uname -s) on $(uname -m). The README says how to build it from source"
+if command -v pacman >/dev/null 2>&1; then
+  missing="$(pacman -T "qt6-base>=$qt" qt6-declarative qt6-svg qt6-wayland sqlite | tr '\n' ' ')" || true
+  [ -z "$missing" ] || fail "install or update these packages first: $missing"
+fi
+
+temp="$(mktemp -d)"
+trap 'rm -rf "$temp"' EXIT
+
+echo "Downloading Thermograph $version"
+curl -fsSL --retry 2 "$base/$name.tar.gz" -o "$temp/app.tar.gz" || fail "could not download $base/$name.tar.gz"
+echo "$sha256  $temp/app.tar.gz" | sha256sum --check --status ||
+  fail "the downloaded $name.tar.gz does not match its checksum"
+tar -xzf "$temp/app.tar.gz" -C "$temp"
+
+# Nothing is replaced until the new version has shown that it runs here.
+found="$("$temp/$name/bin/thermograph" --version)" || fail "this build does not run on this machine"
+[ "$found" = "thermograph $version" ] || fail "the archive holds $found, not $version"
+
+(cd "$temp/$name" && find . -type f) | while IFS= read -r file; do
+  mkdir -p "$(dirname "$prefix/$file")"
+  # A rename, so the running recorder and window keep the file they opened.
+  cp "$temp/$name/$file" "$prefix/$file.new"
+  mv -f "$prefix/$file.new" "$prefix/$file"
+done
+
+systemctl --user daemon-reload
+systemctl --user enable --quiet "$service"
+systemctl --user restart "$service"
+tries=0
+until "$prefix/bin/thermograph" status --json >/dev/null 2>&1; do
+  tries=$((tries + 1))
+  [ "$tries" -lt 20 ] || fail "installed, but nothing is being recorded. See: journalctl --user -u $service"
+  sleep 0.5
+done
+echo "Installed Thermograph $version. It is recording now, and the window can stay closed"
+
+[ "$(loginctl show-user "$(id -un)" --property=Linger --value 2>/dev/null)" = yes ] ||
+  echo "Recording starts when you sign in. To start it at boot instead: loginctl enable-linger"
+case ":$PATH:" in
+  *":$prefix/bin:"*) ;;
+  *) echo "Add $prefix/bin to your PATH to use the thermograph command" ;;
+esac

@@ -1,0 +1,68 @@
+name: Release
+
+# A tag publishes a release. A manual run makes the same files without publishing them.
+on:
+  push:
+    tags: ['v*']
+  workflow_dispatch:
+
+permissions:
+  contents: write
+
+jobs:
+  release:
+    name: Build and publish
+    runs-on: ubuntu-latest
+    # An app built with one Qt does not start on an older one, so releases are built with the packages of a fixed day.
+    # A machine updated since then can run them. Move both dates together.
+    container: archlinux/archlinux:base-devel-20260930.0.603390
+    env:
+      PACKAGES: https://archive.archlinux.org/repos/2026/09/30/$repo/os/$arch
+    defaults:
+      run:
+        shell: bash
+    steps:
+      - name: Install the packages of that day
+        run: |
+          echo "Server = $PACKAGES" > /etc/pacman.d/mirrorlist
+          pacman -Syu --noconfirm --needed git github-cli cmake dbus qt6-base qt6-declarative qt6-svg qt6-wayland sqlite noto-fonts
+
+      - uses: actions/checkout@v7
+
+      - name: Set up a user and a locale like a desktop's
+        run: |
+          useradd -m tester
+          groupadd other
+          usermod -aG other tester
+          chown -R tester .
+          sed -i 's/^#en_US.UTF-8/en_US.UTF-8/' /etc/locale.gen
+          locale-gen
+
+      - name: Test
+        run: su tester -c 'LANG=en_US.UTF-8 dbus-run-session -- bin/test'
+
+      - name: Package
+        run: su tester -c bin/package
+
+      - uses: actions/upload-artifact@v7
+        with:
+          name: release-files
+          path: build/dist/
+
+      - name: Publish
+        if: github.ref_type == 'tag'
+        env:
+          GH_TOKEN: ${{ github.token }}
+          GH_REPO: ${{ github.repository }}
+        run: |
+          version="$(build/thermograph --version)"
+          [ "v${version#thermograph }" = "$GITHUB_REF_NAME" ]
+          {
+            echo 'Check this file before running it. It checks the rest.'
+            echo
+            echo '```'
+            grep ' install.sh$' build/dist/SHA256SUMS
+            echo '```'
+          } > notes.md
+          gh release create "$GITHUB_REF_NAME" build/dist/* --verify-tag --title "Thermograph ${version#thermograph }" \
+            --notes-file notes.md

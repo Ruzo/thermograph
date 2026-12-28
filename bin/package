@@ -1,0 +1,23 @@
+#!/bin/bash
+set -euo pipefail
+
+# Makes the files of a release in build/dist: the app's archive, and the
+# install.sh that carries the archive's checksum.
+root="$(cd "$(dirname "$0")/.." && pwd)"
+"$root/bin/build"
+version="$("$root/build/thermograph" --version)"
+version="${version#thermograph }"
+name="thermograph-$version-linux-$(uname -m)"
+dist="$root/build/dist"
+stage="$(mktemp -d "$root/build/package.XXXXXX")"
+mkdir -p "$dist"
+
+cmake --install "$root/build" --prefix "$stage/$name" --strip >/dev/null
+# Without the owner's name and the build time, which say nothing about the app.
+tar -C "$stage" --sort=name --owner=0 --group=0 --numeric-owner --mtime="@$(git -C "$root" log -1 --format=%ct)" \
+  -cf - "$name" | gzip -n >"$dist/$name.tar.gz"
+
+sha256="$(sha256sum "$dist/$name.tar.gz" | cut -d' ' -f1)"
+qt="$(qmake6 -query QT_VERSION)"
+sed -e "s/@VERSION@/$version/g" -e "s/@SHA256@/$sha256/g" -e "s/@QT@/$qt/g" "$root/install.sh.in" >"$dist/install.sh"
+(cd "$dist" && sha256sum install.sh "$name.tar.gz" | tee SHA256SUMS)
