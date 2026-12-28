@@ -6,7 +6,7 @@
 class History {
 public:
     static constexpr int interval = 10;
-    static constexpr int retention = 6 * 3600;
+    static constexpr int retention = 24 * 3600;
     // A last sample older than this many seconds is no longer a current reading.
     static constexpr int fresh = 25;
     // Goes up only when a field of report() is renamed, removed or changes meaning.

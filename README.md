@@ -1,17 +1,17 @@
 # Thermograph
 
-![Thermograph showing a swap usage and three suspected leftovers in a simulated recording](share/overview.png)
+![Thermograph showing the fan speed over 24 hours and three suspected leftovers in a simulated recording](share/overview.png)
 
 A local, read-only resource monitor for Omarchy Linux, made for a 2013 Mac Pro. It runs on any x86-64 Omarchy machine and shows a dash for a sensor the machine does not have. Press **Super + Space**, type **Thermograph**, and choose a reading on the left. Hover over the graph for a timestamp and value. Click it to pin all the readings and the process list at that time. Press Escape to return to live data.
 
-A background service takes a sample every 10 seconds, separately from the window: closing the window does not stop it. It keeps the last six hours in `~/.local/state/thermograph/history.sqlite` (or under `XDG_STATE_HOME`). The database is private to the account. New samples expire old records. Time before installation, while the service was not running, and sleep gaps cannot be reconstructed.
+A background service takes a sample every 10 seconds, separately from the window: closing the window does not stop it. It keeps the last 24 hours, about 5 MB, in `~/.local/state/thermograph/history.sqlite` (or under `XDG_STATE_HOME`). The database is private to the account. New samples expire old records. Time before installation, while the service was not running, and sleep gaps cannot be reconstructed.
 
 ## Install
 
 Each [release](https://github.com/Ruzo/thermograph/releases) has an `install.sh` for that version. Its SHA-256 is in the release notes. The script checks the app it downloads against a checksum of its own, so checking the script covers both.
 
 ```sh
-version=0.3.0
+version=0.4.0
 curl -fsSLO "https://github.com/Ruzo/thermograph/releases/download/v$version/install.sh"
 sha256sum install.sh
 bash install.sh
@@ -37,7 +37,7 @@ The service restarts after a crash. It starts when you sign in, or at boot witho
 | Key | Action |
 | --- | --- |
 | ↑ / ↓ | Select a reading |
-| 1 / 2 / 3 / 4 | Last 15 minutes, 1 hour, 3 hours, 6 hours |
+| 1 / 2 / 3 / 4 / 5 | Last 15 minutes, 1 hour, 3 hours, 6 hours, 24 hours |
 | ← / → | Step through saved samples |
 | Space / Esc | Toggle the pinned time / return to live |
 | L | Graph the number of suspected leftovers |
@@ -47,7 +47,7 @@ The service restarts after a crash. It starts when you sign in, or at boot witho
 
 ## JSON for other programs
 
-`thermograph status --json` prints the latest sample and the suspected leftovers. `thermograph history --json` adds `samples`, every sample of the last six hours, oldest first. Neither needs a display.
+`thermograph status --json` prints the latest sample and the suspected leftovers. `thermograph history --json` adds `samples`, every sample of the last 24 hours, oldest first, which is about 4 MB. Neither needs a display.
 
 ```json
 {
@@ -93,4 +93,4 @@ systemctl --user restart thermograph.service
 
 The service runs `thermograph record` and accepts only one local writer per history directory.
 
-To release, raise the version in `CMakeLists.txt` and the one under Install, merge, and push a tag such as `v0.3.0`. The Release workflow tests, builds and publishes it. `bin/package` makes the same files in `build/dist`.
+To release, raise the version in `CMakeLists.txt` and the one under Install, merge, and push a tag such as `v0.4.0`. The Release workflow tests, builds and publishes it. `bin/package` makes the same files in `build/dist`.

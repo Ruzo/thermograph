@@ -28,9 +28,10 @@ ApplicationWindow {
     readonly property color cool: theme.colors.cyan
     readonly property color warm: theme.colors.magenta
     readonly property color disk: theme.colors.blue
-    readonly property var readings: backend.snapshot.samples || []
-    readonly property var latest: backend.snapshot.latest || ({})
-    readonly property var rows: backend.snapshot.rows || []
+    // Every read of backend.snapshot converts a whole day of samples, so read it once.
+    readonly property var snapshot: backend.snapshot
+    readonly property var latest: snapshot.latest || ({})
+    readonly property var rows: snapshot.rows || []
     readonly property bool ready: !!latest.time
     readonly property var metrics: [
         ["fan", qsTr("Fan speed"), "fan", accent, qsTr("Heat")],
@@ -52,13 +53,20 @@ ApplicationWindow {
     readonly property var selected: metrics[choice]
     readonly property string metric: selected[0]
     readonly property color ink: selected[3]
-    readonly property double endTime: latest.time || 0
-    readonly property double beginTime: Math.min(endTime-60,Math.max(endTime-[900,3600,10800,21600][period],readings[0]?.time || 0))
-    readonly property var visibleSamples: Array.from(readings).filter(s => s.time >= beginTime)
+    // One value, so that the graphs follow a new sample once and not once for each part.
+    readonly property var view: {
+        const all = snapshot.samples || []
+        const end = snapshot.latest?.time || 0
+        const begin = Math.min(end-60,Math.max(end-[900,3600,10800,21600,86400][period],all[0]?.time || 0))
+        const first = all.findIndex(s => s.time >= begin)
+        return { begin: begin, end: end, samples: first < 0 ? [] : all.slice(first) }
+    }
+    readonly property double endTime: view.end
+    readonly property double beginTime: view.begin
+    readonly property var visibleSamples: view.samples
     readonly property string coverage: {
-        const points = chart.summary.points
-        if (!points.length) return ""
-        const seconds = Math.min(points[points.length-1][0]-points[0][0], (points.length-1)*10)
+        if (!chart.summary.count) return ""
+        const seconds = Math.min(chart.summary.seconds, (chart.summary.count-1)*10)
         return qsTr("%1 recorded").arg(seconds >= 60 ? age(seconds) : qsTr("%1 sec").arg(num(seconds)))
     }
     readonly property real peakPressure: visibleSamples.reduce((peak,s) => Math.max(peak,s.memoryPressure ?? -1),-1)
@@ -66,7 +74,7 @@ ApplicationWindow {
     readonly property var focusReading: held || latest
     readonly property var candidates: Array.from(rows).filter(r => filterIndex === 0 || r.test === (filterIndex === 1))
     readonly property int testCount: Array.from(rows).filter(r => r.test).length
-    readonly property bool waiting: backend.snapshot.rowTime !== focusReading.time
+    readonly property bool waiting: snapshot.rowTime !== focusReading.time
     readonly property var numberLocale: Qt.locale(translator.language)
     onBeginTimeChanged: if (pinned && pinned < beginTime) pin(0)
     function pin(t) {
@@ -139,6 +147,7 @@ ApplicationWindow {
     Shortcut { sequence: "2"; onActivated: win.period = 1 }
     Shortcut { sequence: "3"; onActivated: win.period = 2 }
     Shortcut { sequence: "4"; onActivated: win.period = 3 }
+    Shortcut { sequence: "5"; onActivated: win.period = 4 }
     Shortcut { sequence: "PgDown"; enabled: !help.visible; onActivated: table.flick(0,-1250) }
     Shortcut { sequence: "PgUp"; enabled: !help.visible; onActivated: table.flick(0,1250) }
     Shortcut { sequence: "L"; onActivated: win.choice = win.metrics.findIndex(m => m[0] === "leftovers") }
@@ -326,9 +335,7 @@ ApplicationWindow {
                                             visible: !win.narrow && cell.key !== "rate"
                                             Layout.preferredWidth: 60
                                             Layout.preferredHeight: 28
-                                            samples: win.visibleSamples
-                                            beginTime: win.beginTime
-                                            endTime: win.endTime
+                                            view: win.view
                                             ink: cell.hue
                                             metric: cell.key
                                             compact: true
@@ -403,7 +410,7 @@ ApplicationWindow {
                                 font.weight: Font.DemiBold
                             }
                             Switcher {
-                                options: [qsTr("15m"),qsTr("1h"),qsTr("3h"),qsTr("6h")]
+                                options: [qsTr("15m"),qsTr("1h"),qsTr("3h"),qsTr("6h"),qsTr("24h")]
                                 selectedIndex: win.period
                                 onPicked: i => win.period = i
                             }
@@ -453,9 +460,7 @@ ApplicationWindow {
                                     id: chart
                                     objectName: "chart"
                                     anchors.fill: parent
-                                    samples: win.visibleSamples
-                                    beginTime: win.beginTime
-                                    endTime: win.endTime
+                                    view: win.view
                                     metric: win.metric
                                     ink: win.ink
                                 }
@@ -665,7 +670,7 @@ ApplicationWindow {
             Txt { text: qsTr("Keyboard shortcuts"); font.pixelSize: 20; font.bold: true }
             Repeater {
                 model: [
-                    ["↑  ↓", qsTr("Select a reading")], ["1 – 4", qsTr("Change time range")],
+                    ["↑  ↓", qsTr("Select a reading")], ["1 – 5", qsTr("Change time range")],
                     ["←  →", qsTr("Step through samples")], ["Space", qsTr("Pin or release a sample")],
                     ["Esc", qsTr("Return to live")], ["L", qsTr("Show leftover history")],
                     ["PgUp / PgDn", qsTr("Scroll processes")], ["?", qsTr("Show or hide shortcuts")], ["Q", qsTr("Close window")]
@@ -680,7 +685,7 @@ ApplicationWindow {
             Small {
                 Layout.preferredWidth: 380
                 wrapMode: Text.Wrap
-                text: qsTr("Readings are saved every 10 seconds for six hours. Click the graph to pin a time across all readings. Hover over a process to see its folder.")
+                text: qsTr("Readings are saved every 10 seconds for 24 hours. Click the graph to pin a time across all readings. Hover over a process to see its folder.")
             }
             Small {
                 Layout.preferredWidth: 380

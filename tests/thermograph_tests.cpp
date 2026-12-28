@@ -604,6 +604,48 @@ private slots:
         QVERIFY2(problems.isEmpty(), qPrintable(problems.join('\n')));
     }
 
+    void aDayOfSamplesIsDrawnWithItsSpikesAndGaps() {
+        // One sample every 10 seconds, with a spike that lasts one sample and,
+        // elsewhere, 50 seconds without a recorder. Both are narrower than a pixel.
+        const int count = 24 * 360, spike = 3000, gap = 6000;
+        QVariantList samples;
+        for (int i = 0; i <= count; ++i)
+            if (i <= gap || i >= gap + 5)
+                samples << QVariantMap{{"time", i * 10}, {"fan", i == spike ? 1400 : 900 + i % 7}};
+        QQmlEngine engine;
+        QQmlComponent component(&engine, QUrl("qrc:/Trace.qml"));
+        QScopedPointer<QObject> trace(component.createWithInitialProperties(
+            {{"width", 600},
+             {"height", 100},
+             {"metric", "fan"},
+             {"ink", QColor("red")},
+             {"view", QVariantMap{{"begin", 0}, {"end", count * 10}, {"samples", samples}}}}));
+        QVERIFY2(trace, qPrintable(component.errorString()));
+        const auto summary = trace->property("summary").value<QJSValue>().toVariant().toMap();
+        QCOMPARE(summary["count"].toInt(), samples.size());
+        QCOMPARE(summary["seconds"].toInt(), count * 10);
+        QCOMPARE(summary["low"].toInt(), 900);
+        QCOMPARE(summary["high"].toInt(), 1400);
+        const auto points = summary["points"].toList();
+        QVERIFY2(points.size() < 1900, qPrintable(QString::number(points.size())));
+        QCOMPARE(points.last().toMap()["time"].toInt(), count * 10);
+        QList<int> starts;
+        bool spikeDrawn = false;
+        int before = -1;
+        for (const auto &entry : points) {
+            const auto point = entry.toMap();
+            const int time = point["time"].toInt();
+            QVERIFY(time > before);
+            before = time;
+            spikeDrawn |= time == spike * 10 && point["value"].toInt() == 1400;
+            if (point["gap"].toBool())
+                starts << time;
+        }
+        QVERIFY(spikeDrawn);
+        QCOMPARE(starts.size(), 2);
+        QVERIFY(starts[1] >= (gap + 5) * 10 && starts[1] < (gap + 25) * 10);
+    }
+
     void windowLoadsAndAnswersTheKeyboard() {
         // A temp language and theme, so the test never depends on the desktop's.
         QTemporaryDir dir;
@@ -665,6 +707,8 @@ private slots:
         QTRY_COMPARE(table->property("count").toInt(), 0);
         QTest::keyClick(window, Qt::Key_4);
         QCOMPARE(window->property("period").toInt(), 3);
+        QTest::keyClick(window, Qt::Key_5);
+        QCOMPARE(window->property("period").toInt(), 4);
         auto *pcie = item(window->contentItem(), "pcieTemp");
         auto *context = item(window->contentItem(), "contextLabel");
         QVERIFY(pcie && context);
